@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ヲーリーを探したって</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js 本体 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- カメラコントロール用 (TrackballControlsに変更して上下制限を解除) -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TrackballControls.js"></script>
+    <!-- どんな立体図形でも表面に配置するためのサンプラー -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/math/MeshSurfaceSampler.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #game-canvas { width: 100vw; height: 100vh; display: block; }
+        
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; }
+        
+        /* ターゲット指示UI */
+        .target-box {
+            pointer-events: auto;
+            background: rgba(255, 255, 255, 0.9);
+            border: 4px solid #ff4444;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            padding: 10px;
+            margin: 15px;
+            max-width: 300px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .target-preview {
+            width: 50px; height: 80px; position: relative;
+        }
+        /* CSSで描いた簡易ターゲットプレビュー */
+        .preview-hat { width: 30px; height: 15px; border-radius: 15px 15px 0 0; position: absolute; top: 0; left: 10px; }
+        .preview-head { width: 24px; height: 24px; background: #ffcc99; border-radius: 50%; position: absolute; top: 12px; left: 13px; z-index: 2; }
+        .preview-body { width: 34px; height: 35px; border-radius: 8px 8px 0 0; position: absolute; top: 32px; left: 8px; z-index: 1;}
+        .preview-pants { width: 34px; height: 15px; position: absolute; top: 65px; left: 8px; }
+
+        /* オーバーレイ (開始・クリア画面) */
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.7);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            pointer-events: auto;
+            z-index: 50;
+            transition: opacity 0.3s;
+        }
+        
+        .hidden { opacity: 0; pointer-events: none; }
+        
+        /* パーティクルアニメーション用 */
+        @keyframes confetti-fall {
+            0% { transform: translateY(-100vh) rotate(0deg); }
+            100% { transform: translateY(100vh) rotate(360deg); }
+        }
+        .confetti { position: absolute; width: 10px; height: 10px; background-color: #f00; z-index: 40; top: -10px; }
+
+    </style>
+</head>
+<body>
+
+    <!-- 3D描画用キャンバス -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- UIレイヤー -->
+    <div class="ui-layer">
+        <div class="flex justify-between items-start w-full">
+            <div class="target-box">
+                <div class="target-preview">
+                    <div class="preview-hat"></div>
+                    <div class="preview-head"></div>
+                    <div class="preview-body"></div>
+                    <div class="preview-pants"></div>
+                </div>
+                <div>
+                    <h2 class="font-bold text-gray-800 text-sm md:text-base">ヲーリーを探したって</h2>
+                    <p id="target-desc" class="text-xs text-gray-600">ターゲットを見つけてタップ！</p>
+                </div>
+            </div>
+            
+            <div class="pointer-events-auto bg-white/90 rounded-bl-xl p-3 shadow-md">
+                <p class="text-sm font-bold text-gray-700">タイム: <span id="time-display">0.0</span>秒</p>
+                
+                <div class="mt-2 mb-2">
+                    <label for="ui-difficulty" class="text-xs text-gray-600 font-bold">難易度:</label>
+                    <select id="ui-difficulty" class="text-xs border rounded p-1 w-full mt-1 bg-white">
+                        <option value="100">かんたん (100人)</option>
+                        <option value="350" selected>ふつう (350人)</option>
+                        <option value="800">むずかしい (800人)</option>
+                        <option value="1500">カオス (1500人)</option>
+                    </select>
+                </div>
+
+                <p class="text-xs text-gray-500 mt-1 mb-2">🌍 ドラッグで自由に回転<br>🔍 ピンチでズーム</p>
+                <button id="btn-retry" class="w-full bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-1 px-2 rounded text-xs transition-colors shadow-sm">
+                    やり直す
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- スタート画面 -->
+    <div id="start-screen" class="overlay">
+        <div class="bg-white p-8 rounded-2xl max-w-sm w-full text-center shadow-2xl transform transition-transform scale-100">
+            <h1 class="text-3xl font-extrabold text-blue-600 mb-4">ヲーリーを<br>探したって</h1>
+            <p id="start-target-desc" class="text-gray-600 mb-6 text-sm">星をぐるぐる回して、たくさんの人の中から<br><b>ターゲット</b><br>を見つけ出そう！</p>
+            
+            <div class="flex justify-center mb-6">
+                <div class="target-preview scale-150 transform origin-top">
+                    <div class="preview-hat"></div>
+                    <div class="preview-head"></div>
+                    <div class="preview-body"></div>
+                    <div class="preview-pants"></div>
+                </div>
+            </div>
+
+            <div class="mb-6 text-left">
+                <label for="start-difficulty" class="block text-sm font-bold text-gray-700 mb-1">難易度（人数）</label>
+                <select id="start-difficulty" class="w-full border-2 border-gray-300 rounded-lg p-2 text-gray-700 font-bold">
+                    <option value="100">かんたん (100人)</option>
+                    <option value="350" selected>ふつう (350人)</option>
+                    <option value="800">むずかしい (800人)</option>
+                    <option value="1500">カオス (1500人)</option>
+                </select>
+            </div>
+
+            <button id="btn-start" class="w-full bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition-colors text-lg">
+                ゲームスタート
+            </button>
+        </div>
+    </div>
+
+    <!-- クリア画面 -->
+    <div id="clear-screen" class="overlay hidden">
+        <div class="bg-white p-8 rounded-2xl max-w-sm w-full text-center shadow-2xl">
+            <h1 class="text-4xl font-extrabold text-green-500 mb-2">見つけた！🎉</h1>
+            <p class="text-gray-600 mb-6">あなたのクリアタイム</p>
+            <p id="result-time" class="text-5xl font-black text-blue-600 mb-8">0.0s</p>
+            <button id="btn-restart" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition-colors text-lg">
+                もう一度遊ぶ
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- ゲーム状態管理 ---
+        let isPlaying = false;
+        let startTime = 0;
+        let timerInterval = null;
+        let targetObject = null;
+        
+        // --- 色の定義 (ランダム生成用) ---
+        const SKIN_COLORS = [0xffcc99, 0xffdcb3, 0xe0ac69, 0x8d5524, 0xc68642];
+        
+        const SHIRT_COLORS = [
+            { hex: 0xff0000, name: '赤色', css: '#ff0000' },
+            { hex: 0x33aa33, name: '緑色', css: '#33aa33' },
+            { hex: 0x3333aa, name: '青色', css: '#3333aa' },
+            { hex: 0xff9900, name: 'オレンジ色', css: '#ff9900' },
+            { hex: 0xeeeeee, name: '白色', css: '#eeeeee' },
+            { hex: 0x333333, name: '黒色', css: '#333333' }
+        ];
+
+        const PANTS_COLORS = [
+            { hex: 0x0000ff, name: '青色', css: '#0000ff' },
+            { hex: 0x222222, name: '黒色', css: '#222222' },
+            { hex: 0xeeeeee, name: '白色', css: '#eeeeee' },
+            { hex: 0x55aa55, name: '緑色', css: '#55aa55' },
+            { hex: 0x886644, name: '茶色', css: '#886644' }
+        ];
+
+        const HAT_COLORS = [
+            { hex: 0xff0000, name: '赤色', css: '#ff0000' },
+            { hex: 0x22aa22, name: '緑色', css: '#22aa22' },
+            { hex: 0x2222aa, name: '青色', css: '#2222aa' },
+            { hex: 0xffff00, name: '黄色', css: '#ffff00' },
+            { hex: 0xeeeeee, name: '白色', css: '#eeeeee' },
+            { hex: 0x333333, name: '黒色', css: '#333333' }
+        ];
+
+        // 現在のターゲットのスタイル
+        let targetStyle = {};
+
+        // ターゲットをランダムに決定してUIを更新する関数
+        function setRandomTarget() {
+            targetStyle = {
+                shirt: SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)],
+                pants: PANTS_COLORS[Math.floor(Math.random() * PANTS_COLORS.length)],
+                hat: HAT_COLORS[Math.floor(Math.random() * HAT_COLORS.length)]
+            };
+            updateUI();
+        }
+
+        // UI（テキストとプレビューの色）を更新する関数
+        function updateUI() {
+            const descStr = `${targetStyle.hat.name}の帽子、${targetStyle.shirt.name}の服、${targetStyle.pants.name}のズボン`;
+            
+            document.getElementById('target-desc').innerText = descStr + 'の人を見つけてタップ！';
+            document.getElementById('start-target-desc').innerHTML = `星をぐるぐる回して、たくさんの人の中から<br><b>「${descStr}」</b><br>のターゲットを見つけ出そう！`;
+
+            // CSSプレビューの色更新 (2箇所あるのでquerySelectorAllを使用)
+            document.querySelectorAll('.preview-hat').forEach(el => el.style.backgroundColor = targetStyle.hat.css);
+            document.querySelectorAll('.preview-body').forEach(el => el.style.backgroundColor = targetStyle.shirt.css);
+            document.querySelectorAll('.preview-pants').forEach(el => el.style.backgroundColor = targetStyle.pants.css);
+        }
+
+        // --- Three.js セットアップ ---
+        const canvas = document.getElementById('game-canvas');
+        const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        // 影を有効化
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // 空色
+        // フォグを追加して奥行きを出す
+        scene.fog = new THREE.FogExp2(0x87CEEB, 0.002);
+
+        // カメラ設定
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 150);
+
+        // コントロール (TrackballControlsで上下制限なく自由に回転)
+        const controls = new THREE.TrackballControls(camera, renderer.domElement);
+        controls.rotateSpeed = 3.0;
+        controls.zoomSpeed = 1.2;
+        controls.panSpeed = 0.8;
+        controls.noPan = true; // 平行移動禁止 (常に星を中心に)
+        controls.minDistance = 60;   // ズームイン限界
+        controls.maxDistance = 250;  // ズームアウト限界
+
+        // 照明
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(100, 100, 50);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 300;
+        dirLight.shadow.camera.left = -100;
+        dirLight.shadow.camera.right = 100;
+        dirLight.shadow.camera.top = 100;
+        dirLight.shadow.camera.bottom = -100;
+        scene.add(dirLight);
+
+        // --- オブジェクトの生成 ---
+        let charactersGroup = new THREE.Group();
+        scene.add(charactersGroup);
+
+        let planetMesh = null; // ランダムな地形メッシュを保持
+
+        // 共通ジオメトリ（メモリ節約のため使い回す）
+        const geoHead = new THREE.SphereGeometry(1.2, 16, 16);
+        const geoBody = new THREE.CylinderGeometry(1.2, 1.5, 3.5, 16);
+        const geoPants = new THREE.CylinderGeometry(1.5, 1.4, 2.5, 16);
+        const geoHat = new THREE.ConeGeometry(1.5, 2, 16);
+
+        // マテリアルキャッシュ
+        const materials = {};
+        function getMaterial(color) {
+            if (!materials[color]) {
+                materials[color] = new THREE.MeshStandardMaterial({ color: color, roughness: 0.7 });
+            }
+            return materials[color];
+        }
+
+        // キャラクターを1体生成する関数
+        function createCharacter(isTarget = false) {
+            const group = new THREE.Group();
+
+            let skinColor, shirtColor, pantsColor, dummyHatColor;
+
+            if (isTarget) {
+                skinColor = SKIN_COLORS[0];
+                shirtColor = targetStyle.shirt.hex;
+                pantsColor = targetStyle.pants.hex;
+                dummyHatColor = targetStyle.hat.hex; // ターゲットの帽子色
+            } else {
+                skinColor = SKIN_COLORS[Math.floor(Math.random() * SKIN_COLORS.length)];
+                
+                // ダミーキャラクターの色決定 (ターゲットと完全に一致する組み合わせは避ける)
+                let isDummyHat;
+                do {
+                    shirtColor = SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)].hex;
+                    pantsColor = PANTS_COLORS[Math.floor(Math.random() * PANTS_COLORS.length)].hex;
+                    isDummyHat = Math.random() > 0.3; // 70%の確率で帽子をかぶる
+                    dummyHatColor = isDummyHat ? HAT_COLORS[Math.floor(Math.random() * HAT_COLORS.length)].hex : null;
+                } while (shirtColor === targetStyle.shirt.hex && pantsColor === targetStyle.pants.hex && dummyHatColor === targetStyle.hat.hex);
+            }
+
+            // ズボン
+            const pants = new THREE.Mesh(geoPants, getMaterial(pantsColor));
+            pants.position.y = 1.25;
+            pants.castShadow = true;
+            group.add(pants);
+
+            // 服 (体)
+            const body = new THREE.Mesh(geoBody, getMaterial(shirtColor));
+            body.position.y = 4.25;
+            body.castShadow = true;
+            group.add(body);
+
+            // 頭
+            const head = new THREE.Mesh(geoHead, getMaterial(skinColor));
+            head.position.y = 6.8;
+            head.castShadow = true;
+            group.add(head);
+
+            // 帽子
+            if (dummyHatColor !== null) {
+                const hat = new THREE.Mesh(geoHat, getMaterial(dummyHatColor));
+                hat.position.y = 8.5;
+                hat.castShadow = true;
+                group.add(hat);
+            }
+
+            // クリック判定用にグループ全体と子要素にフラグを持たせる
+            group.userData.isTarget = isTarget;
+            group.children.forEach(child => {
+                child.userData.isTarget = isTarget;
+                child.userData.parentGroup = group;
+            });
+
+            // スケールを少しランダムにして多様性を出す
+            const scale = 0.8 + Math.random() * 0.4;
+            group.scale.set(scale, scale, scale);
+
+            return group;
+        }
+
+        // ステージの初期化
+        function initStage() {
+            // 既存のキャラクターと地形を削除
+            while(charactersGroup.children.length > 0){ 
+                charactersGroup.remove(charactersGroup.children[0]); 
+            }
+            if (planetMesh) {
+                scene.remove(planetMesh);
+                planetMesh.geometry.dispose();
+            }
+
+            // --- 地形のランダム生成 ---
+            const geometries = [
+                new THREE.SphereGeometry(50, 64, 64),               // 球体
+                new THREE.BoxGeometry(70, 70, 70),                  // 立方体
+                new THREE.TorusGeometry(35, 15, 32, 100),           // ドーナツ型
+                new THREE.IcosahedronGeometry(50, 0),               // 正二十面体
+                new THREE.CylinderGeometry(40, 40, 70, 32),         // 円柱
+                new THREE.TorusKnotGeometry(30, 10, 100, 16),       // 結び目
+                new THREE.ConeGeometry(40, 80, 32),                 // 円錐
+                new THREE.OctahedronGeometry(50, 0),                // 正八面体
+                new THREE.DodecahedronGeometry(50, 0)               // 正十二面体
+            ];
+            const planetGeo = geometries[Math.floor(Math.random() * geometries.length)];
+            
+            // 地形の色もランダムに
+            const planetColors = [0x4CAF50, 0x8BC34A, 0x00BCD4, 0x9C27B0, 0xFF9800, 0xE91E63];
+            const pColor = planetColors[Math.floor(Math.random() * planetColors.length)];
+            const planetMat = new THREE.MeshStandardMaterial({ 
+                color: pColor, 
+                roughness: 0.8,
+                metalness: 0.1
+            });
+            
+            planetMesh = new THREE.Mesh(planetGeo, planetMat);
+            planetMesh.receiveShadow = true;
+            scene.add(planetMesh);
+
+            // 表面サンプラーの構築
+            const sampler = new THREE.MeshSurfaceSampler(planetMesh).build();
+
+            // 難易度（ダミー数）の取得
+            const currentDifficulty = parseInt(document.getElementById('start-difficulty').value, 10);
+            const NUM_DUMMIES = currentDifficulty;
+
+            const totalChars = NUM_DUMMIES + 1;
+            const targetIndex = Math.floor(Math.random() * totalChars); // ターゲットのインデックス
+
+            const position = new THREE.Vector3();
+            const normal = new THREE.Vector3();
+
+            for (let i = 0; i < totalChars; i++) {
+                const isTarget = (i === targetIndex);
+                const char = createCharacter(isTarget);
+                
+                if (isTarget) {
+                    targetObject = char;
+                }
+
+                // 表面からランダムな位置と法線をサンプリング
+                sampler.sample(position, normal);
+                char.position.copy(position);
+
+                // 向きの調整（法線方向を上にする）
+                const up = new THREE.Vector3(0, 1, 0);
+                const quaternion = new THREE.Quaternion().setFromUnitVectors(up, normal);
+                char.quaternion.copy(quaternion);
+                char.rotateY(Math.random() * Math.PI * 2);
+
+                charactersGroup.add(char);
+            }
+
+            // カメラの位置と向きを完全にランダムにして、上下感覚をリセットする
+            const camPos = new THREE.Vector3(
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2
+            ).normalize().multiplyScalar(150);
+            camera.position.copy(camPos);
+            camera.up.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+            controls.update();
+        }
+
+        // --- インタラクション (クリック/タップ判定) ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        let isDragging = false;
+        let pointerDownPos = { x: 0, y: 0 };
+
+        // ドラッグ（回転）とクリックを区別する
+        window.addEventListener('pointerdown', (e) => {
+            isDragging = false;
+            pointerDownPos.x = e.clientX;
+            pointerDownPos.y = e.clientY;
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            // 少しでも動いたらドラッグとみなす
+            if (Math.abs(e.clientX - pointerDownPos.x) > 5 || Math.abs(e.clientY - pointerDownPos.y) > 5) {
+                isDragging = true;
+            }
+        });
+
+        window.addEventListener('pointerup', (e) => {
+            if (!isPlaying || isDragging) return; // ゲーム中ではない、またはドラッグ時は判定しない
+
+            // NDC座標 (-1 to +1) に変換
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+
+            // キャラクターグループの子要素（Mesh）に対してレイキャスト
+            const intersects = raycaster.intersectObjects(charactersGroup.children, true);
+
+            if (intersects.length > 0) {
+                // 最も手前にあるオブジェクトを取得
+                const hitMesh = intersects[0].object;
+                
+                if (hitMesh.userData.isTarget) {
+                    // ターゲット発見！
+                    gameClear();
+                } else {
+                    // ハズレの場合のアクション (少しジャンプさせる)
+                    const parentGrp = hitMesh.userData.parentGroup;
+                    if(parentGrp && !parentGrp.userData.isAnimating) {
+                        parentGrp.userData.isAnimating = true;
+                        const originalY = parentGrp.position.clone();
+                        const jumpDir = originalY.clone().normalize().multiplyScalar(3);
+                        
+                        // 簡易アニメーション
+                        let frame = 0;
+                        const animateJump = () => {
+                            frame++;
+                            if (frame <= 10) {
+                                parentGrp.position.add(jumpDir.clone().multiplyScalar(0.1));
+                            } else if (frame <= 20) {
+                                parentGrp.position.sub(jumpDir.clone().multiplyScalar(0.1));
+                            } else {
+                                parentGrp.position.copy(originalY);
+                                parentGrp.userData.isAnimating = false;
+                                return;
+                            }
+                            requestAnimationFrame(animateJump);
+                        };
+                        animateJump();
+                    }
+                }
+            }
+        });
+
+        // --- ゲームフロー管理 ---
+        const uiTime = document.getElementById('time-display');
+        const startScreen = document.getElementById('start-screen');
+        const clearScreen = document.getElementById('clear-screen');
+        const btnStart = document.getElementById('btn-start');
+        const btnRestart = document.getElementById('btn-restart');
+        const btnRetry = document.getElementById('btn-retry');
+        const resultTime = document.getElementById('result-time');
+
+        // 難易度セレクトボックスの連動処理
+        const startDifficultySelect = document.getElementById('start-difficulty');
+        const uiDifficultySelect = document.getElementById('ui-difficulty');
+
+        startDifficultySelect.addEventListener('change', (e) => {
+            uiDifficultySelect.value = e.target.value;
+            if (!isPlaying) initStage(); // スタート画面のプレビューにも反映
+        });
+
+        uiDifficultySelect.addEventListener('change', (e) => {
+            startDifficultySelect.value = e.target.value;
+            // プレイ中に難易度を変更した場合は、即座に新しいゲームを開始する
+            if (isPlaying) {
+                startNewGame();
+            }
+        });
+
+        function updateTimer() {
+            if(!isPlaying) return;
+            const now = Date.now();
+            const elapsed = ((now - startTime) / 1000).toFixed(1);
+            uiTime.innerText = elapsed;
+        }
+
+        // 新しいゲームをセットアップして開始する
+        function startNewGame() {
+            setRandomTarget(); 
+            initStage();
+            beginTimerAndGame();
+        }
+
+        // 既にセットアップされた状態でゲームを開始する
+        function beginTimerAndGame() {
+            isPlaying = true;
+            controls.enabled = true; // コントロールを有効化
+            startScreen.classList.add('hidden');
+            clearScreen.classList.add('hidden');
+            startTime = Date.now();
+            uiTime.innerText = "0.0";
+            if (timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(updateTimer, 100);
+            
+            // 古い紙吹雪を削除
+            document.querySelectorAll('.confetti').forEach(e => e.remove());
+        }
+
+        function gameClear() {
+            isPlaying = false;
+            clearInterval(timerInterval);
+            
+            // ターゲットをジャンプさせる演出
+            if (targetObject) {
+                const originalPos = targetObject.position.clone();
+                const normal = originalPos.clone().normalize();
+                
+                let angle = 0;
+                const winAnim = () => {
+                    if (!isPlaying && targetObject) { // リスタートされるまで続ける
+                        angle += 0.1;
+                        const jumpOffset = normal.clone().multiplyScalar(Math.abs(Math.sin(angle)) * 10);
+                        targetObject.position.copy(originalPos).add(jumpOffset);
+                        targetObject.rotateY(0.05); // クルクル回る
+                        requestAnimationFrame(winAnim);
+                    }
+                };
+                winAnim();
+                
+                // カメラをターゲットに向けるスムーズな移動
+                const targetCamPos = originalPos.clone().normalize().multiplyScalar(100);
+                
+                controls.enabled = false; // クリア演出中は操作無効
+
+                // 簡易的なカメラTween
+                let t = 0;
+                const startCamPos = camera.position.clone();
+                const startUp = camera.up.clone();
+                const targetUp = normal.clone(); // ターゲットの頭の方向を画面の上に
+                
+                const camMove = () => {
+                    t += 0.02;
+                    if(t <= 1) {
+                        // イージング (easeOutCubic)
+                        const easeT = 1 - Math.pow(1 - t, 3);
+                        camera.position.lerpVectors(startCamPos, targetCamPos, easeT);
+                        camera.up.lerpVectors(startUp, targetUp, easeT);
+                        camera.lookAt(originalPos);
+                        requestAnimationFrame(camMove);
+                    }
+                }
+                camMove();
+            }
+
+            const finalTime = ((Date.now() - startTime) / 1000).toFixed(1);
+            resultTime.innerText = finalTime + "s";
+            
+            setTimeout(() => {
+                clearScreen.classList.remove('hidden');
+                createConfetti();
+            }, 1000);
+        }
+
+        // スタート画面からは、初期化済みのステージをそのまま使う
+        btnStart.addEventListener('click', beginTimerAndGame);
+        // クリア画面やプレイ中からは、新しくステージを作り直す
+        btnRestart.addEventListener('click', startNewGame);
+        btnRetry.addEventListener('click', startNewGame);
+
+        // --- エフェクト ---
+        function createConfetti() {
+            const colors = ['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff'];
+            for (let i = 0; i < 100; i++) {
+                const confetti = document.createElement('div');
+                confetti.classList.add('confetti');
+                confetti.style.left = Math.random() * 100 + 'vw';
+                confetti.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
+                confetti.style.animation = `confetti-fall ${Math.random() * 3 + 2}s linear forwards`;
+                confetti.style.animationDelay = Math.random() * 2 + 's';
+                document.body.appendChild(confetti);
+            }
+        }
+
+        // --- メインループ ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // OrbitControlsの更新（慣性アニメーションに必要）
+            controls.update();
+
+            // レンダリング
+            renderer.render(scene, camera);
+        }
+
+        // --- リサイズ対応 ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // プレビュー用に最初だけターゲットを設定し、ステージを作っておく（背景用）
+        setRandomTarget();
+        initStage();
+        animate(); // アニメーションループ開始
+
+    </script>
+</body>
+</html>
